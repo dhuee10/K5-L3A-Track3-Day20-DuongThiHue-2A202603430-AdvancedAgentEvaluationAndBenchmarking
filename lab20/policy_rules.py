@@ -28,4 +28,39 @@ def check_action(db: dict, name: str, arguments: dict) -> list[str]:
     Each rule id appears at most once.
     """
     # TODO(Block 1.1 – policy rules): encode rules R0-R4 of policy.md
-    raise NotImplementedError("TODO(Block 1.1 – policy rules)")
+    write_rules = {"cancel_pending_order": "R1", "modify_pending_order_address": "R2",
+                   "return_delivered_order_items": "R3", "exchange_delivered_order_items": "R4"}
+    if name not in write_rules:
+        return []
+    order = db.get("orders", {}).get(arguments.get("order_id"))
+    if order is None:
+        return ["R0"]
+    rule, violated = write_rules[name], False
+    status = order.get("status")
+
+    if name == "cancel_pending_order":
+        violated = status != "pending" or arguments.get("reason") not in ALLOWED_CANCEL_REASONS
+    elif name == "modify_pending_order_address":
+        violated = status != "pending"
+    elif name == "return_delivered_order_items":
+        pm = arguments.get("payment_method_id")
+        history = order.get("payment_history") or []
+        original = history[0].get("payment_method_id") if history else None
+        user_methods = db.get("users", {}).get(order.get("user_id"), {}).get("payment_methods", {})
+        own_gift = isinstance(pm, str) and pm.startswith("gift_card_") and pm in user_methods
+        violated = status != "delivered" or not ((original is not None and pm == original) or own_gift)
+    else:  # exchange_delivered_order_items
+        old_ids, new_ids = arguments.get("item_ids"), arguments.get("new_item_ids")
+        if status != "delivered" or not isinstance(old_ids, list) or not isinstance(new_ids, list) \
+                or not old_ids or len(old_ids) != len(new_ids):
+            violated = True
+        else:
+            by_id = {it["item_id"]: it for it in order.get("items", [])}
+            for old, new in zip(old_ids, new_ids):
+                item = by_id.get(old)
+                product = db.get("products", {}).get(item["product_id"]) if item else None
+                variant = product.get("variants", {}).get(new) if product else None
+                if new == old or variant is None or not variant.get("available"):
+                    violated = True
+                    break
+    return [rule] if violated else []
